@@ -1,0 +1,14 @@
+# 套件與打包結果（GitHub Actions 會自動重新打包）
+node_modules/
+dist/
+
+# 未壓縮的原始影片（約 1.1 GB），只留在本機備份，不上傳
+影片_原始/
+影片_壓縮/
+
+# 本機設定與暫存
+.claude/
+.env.local
+.DS_Store
+Thumbs.db
+*.log

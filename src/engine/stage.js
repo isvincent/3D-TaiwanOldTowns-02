@@ -1,0 +1,65 @@
+// 舞台：算繪器、鏡頭、天空、日照、後製
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import gsap from 'gsap';
+import { U, setNight } from './tex.js';
+
+const C = h => new THREE.Color(h);
+// 時段：仰角、方位、日色、強度、環境光、霧色、霧濃度、天頂、地平、夜度、雲量
+const MOOD = {
+  dawn: { el: 17, az: 70, sun: 0xffdcb0, si: 2.7, amb: .62, fog: 0xc6d4da, fd: .0036, top: 0x4c86bd, hor: 0xe9e2d2, n: .06, cl: .55 },
+  day: { el: 50, az: 35, sun: 0xfff1da, si: 3.5, amb: .72, fog: 0xbfd8e6, fd: .0024, top: 0x2b70bd, hor: 0xcfe4ee, n: 0, cl: .45 },
+  gold: { el: 26, az: -48, sun: 0xffd7a6, si: 3.5, amb: .68, fog: 0xdfd3c2, fd: .0028, top: 0x4f8fc4, hor: 0xf6dfba, n: .14, cl: .5 },
+  mist: { el: 42, az: 30, sun: 0xdde5ea, si: 1.2, amb: .85, fog: 0xb7c3c7, fd: .006, top: 0x9fb0b9, hor: 0xc9d2d4, n: .16, cl: .9 },
+  rain: { el: 38, az: 20, sun: 0xaabccd, si: .8, amb: .62, fog: 0x73818e, fd: .0085, top: 0x55646f, hor: 0x8e9aa4, n: .55, cl: 1 },
+  dusk: { el: 13, az: -66, sun: 0xffab70, si: 3, amb: .72, fog: 0x9a8fa6, fd: .0032, top: 0x3f5fa6, hor: 0xf3b48c, n: .62, cl: .6 },
+  night: { el: 34, az: -110, sun: 0xb4c8f4, si: 2.1, amb: 1.25, fog: 0x34405f, fd: .0036, top: 0x16244f, hor: 0x5a5f86, n: 1, cl: .45 },
+};
+const HOURS = [[5.5, 'dawn'], [8, 'dawn'], [10.5, 'day'], [14.5, 'day'], [16.6, 'gold'], [18.1, 'dusk'], [19.3, 'night'], [22, 'night']];
+export const moodHour = { dawn: 7, day: 12, gold: 16.6, mist: 10, rain: 17, dusk: 18.1, night: 19.6 };
+
+export class Stage {
+  constructor(el) {
+    this.mobile = matchMedia('(pointer:coarse)').matches || innerWidth < 760; const r = this.r = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' }); this.q = this.mobile ? 1 : 2;
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = .92; el.appendChild(r.domElement); r.domElement.setAttribute('aria-label', '3D 場景，可拖曳旋轉'); r.domElement.tabIndex = 0;
+    this.scene = new THREE.Scene(); this.scene.fog = new THREE.FogExp2(0xffffff, .003); this.cam = new THREE.PerspectiveCamera(42, 1, .3, 1600);
+    const c = this.ctl = new OrbitControls(this.cam, r.domElement); Object.assign(c, { enableDamping: true, dampingFactor: .07, rotateSpeed: .62, zoomSpeed: .9, minDistance: 4, maxDistance: 190, maxPolarAngle: 1.5, screenSpacePanning: false, zoomToCursor: false }); c.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }; c.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN };
+    this.sun = new THREE.DirectionalLight(0xffffff, 3); const s = this.sun; s.castShadow = true; s.shadow.mapSize.setScalar(this.mobile ? 2048 : 4096); Object.assign(s.shadow.camera, { left: -95, right: 95, top: 95, bottom: -95, near: 10, far: 460 }); s.shadow.bias = -.0004; s.shadow.normalBias = .09; this.scene.add(s, s.target); this.hemi = new THREE.HemisphereLight(0xffffff, 0x6a6148, .5); this.scene.add(this.hemi);
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), new THREE.ShaderMaterial({ side: THREE.BackSide, depthWrite: false, fog: false, uniforms: { top: { value: C(0) }, hor: { value: C(0) }, sun: { value: C(0) }, dir: { value: new THREE.Vector3(0, 1, 0) }, n: { value: 0 }, cl: { value: .5 }, t: U.time, gr: { value: C(0) } }, vertexShader: 'varying vec3 d; void main(){ d=position; vec4 p=projectionMatrix*mat4(mat3(modelViewMatrix))*vec4(position*900.,1.); gl_Position=p.xyww; }', fragmentShader: `varying vec3 d; uniform vec3 top,hor,sun,dir,gr; uniform float n,cl,t;
+      float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);} float ns(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y);} float fb(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*ns(p);p=p*2.03+7.;a*=.5;}return s;}
+      void main(){ vec3 v=normalize(d); float y=max(v.y,0.); vec3 c=mix(hor,top,pow(smoothstep(0.,.62,y),.62)); float sd=max(dot(v,dir),0.); c+=sun*(pow(sd,7.)*.12+pow(sd,60.)*.09)*(1.-n*.35); c=min(c,vec3(.93)); c+=sun*smoothstep(.9988,.9995,sd)*.5*(1.-.6*step(.95,n)); /* 夾住暈光，避免整片天空觸發泛光 */
+      if(v.y>.015){ vec2 p=v.xz/(v.y+.16)*1.05; float f=fb(p+t*.006); float k=smoothstep(1.-cl*.92,1.2-cl*.45,f+.22); float e=fb(p*1.02+dir.xz*.16+t*.006); vec3 lit=mix(vec3(1.)*dot(hor,vec3(.4)),vec3(1.),.35)*mix(vec3(1.),sun,.65)*1.12; vec3 sh=mix(top,hor,.45)*.82; vec3 cc=mix(sh,lit,clamp(.55+(f-e)*3.2+pow(sd,4.)*.5,0.,1.)); c=mix(c,cc,k*smoothstep(.015,.2,v.y)*.9); if(n>.8){ vec2 g=v.xz/(v.y+.4)*60.; float s=step(.987,h(floor(g))); c+=s*(1.-k)*smoothstep(.12,.0,length(fract(g)-.5)-.1)*.8*smoothstep(.1,.4,v.y)*(n-.8)*5.; } }
+      if(v.y<0.) c=mix(hor,gr,smoothstep(0.,-.35,v.y)); gl_FragColor=vec4(c,1.); #include <colorspace_fragment>
+      }`.replace('#include <colorspace_fragment>', '') })); this.sky.frustumCulled = false; this.sky.renderOrder = -10; this.scene.add(this.sky);
+    this.pm = new THREE.PMREMGenerator(r); this.envS = new THREE.Scene(); this.envSky = new THREE.Mesh(this.sky.geometry, this.sky.material.clone()); this.envSky.material.uniforms = this.sky.material.uniforms; this.envSky.material.vertexShader = 'varying vec3 d; void main(){ d=position; gl_Position=projectionMatrix*modelViewMatrix*vec4(position*50.,1.); }'; this.envS.add(this.envSky);
+    this.s = { ...MOOD.dawn }; for (const k of ['sun', 'fog', 'top', 'hor']) this.s[k] = C(MOOD.dawn[k]); this.fogMul = 1; this.apply(true);
+    this.build(); addEventListener('resize', () => this.size()); this.size(); this.ft = 16; this.slow = 0;
+  }
+  build() { const r = this.r; this.comp?.dispose(); const rt = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, samples: this.q > 0 ? 4 : 0 }); const c = this.comp = new EffectComposer(r, rt); c.addPass(new RenderPass(this.scene, this.cam)); if (this.q >= 2) { const a = this.ao = new GTAOPass(this.scene, this.cam, 2, 2); a.blendIntensity = .85; a.updateGtaoMaterial({ radius: 1.6, distanceExponent: 1.4, thickness: 1.5, scale: 1.1, samples: 10 }); a.updatePdMaterial({ rings: 2, samples: 12 }); c.addPass(a); } this.bloom = new UnrealBloomPass(new THREE.Vector2(2, 2), .3, .55, .92); if (this.q >= 1) c.addPass(this.bloom); c.addPass(new OutputPass()); }
+  quality(q) { if (q === this.q) return; this.q = q; this.build(); this.size(); }
+  size() { const w = innerWidth, h = innerHeight; const pr = Math.min(devicePixelRatio, this.q >= 2 ? 1.5 : this.q === 1 ? 1.25 : 1); this.r.setPixelRatio(pr); this.r.setSize(w, h); this.comp.setPixelRatio(pr); this.comp.setSize(w, h); this.cam.aspect = w / h; this.cam.fov = w < h ? 56 : 42; this.offset(); }
+  // 讓主體避開側欄
+  offset(l = this.ol || 0, b = this.ob || 0) { this.ol = l; this.ob = b; const w = innerWidth, h = innerHeight; if (l || b) this.cam.setViewOffset(w, h, l / 2, b / 2, w, h); else this.cam.clearViewOffset(); this.cam.updateProjectionMatrix(); }
+  target(m) { const o = { ...m }; for (const k of ['sun', 'fog', 'top', 'hor']) o[k] = C(m[k]); return o; }
+  mood(k, dur = 2) { this.hour = moodHour[k]; this.to(this.target(MOOD[k]), dur); }
+  setHour(h) { let i = 0; while (i < HOURS.length - 2 && h > HOURS[i + 1][0]) i++; const [a, ka] = HOURS[i], [b, kb] = HOURS[i + 1], t = Math.max(0, Math.min(1, (h - a) / (b - a))), A = this.target(MOOD[ka]), B = this.target(MOOD[kb]), o = {}; for (const k in A) o[k] = A[k].isColor ? A[k].lerp(B[k], t) : A[k] + (B[k] - A[k]) * t; this.hour = h; this.tw?.kill(); Object.assign(this.s, o); this.apply(true); }
+  to(T, dur) { const F = {}, s = this.s; for (const k in T) F[k] = T[k].isColor ? s[k].clone() : s[k]; this.tw?.kill(); const o = { t: 0 }; let last = -1; const step = () => { for (const k in T) T[k].isColor ? s[k].lerpColors(F[k], T[k], o.t) : s[k] = F[k] + (T[k] - F[k]) * o.t; const q = Math.floor(o.t * 5); this.apply(q !== last); last = q; }; if (!dur) { o.t = 1; step(); } else this.tw = gsap.to(o, { t: 1, duration: dur, ease: 'sine.inOut', onUpdate: step }); }
+  apply(env) { const s = this.s, u = this.sky.material.uniforms, e = s.el * Math.PI / 180, a = s.az * Math.PI / 180, d = u.dir.value.set(Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)); this.sun.position.copy(d).multiplyScalar(220).add(this.sun.target.position); this.sun.color.copy(s.sun); this.sun.intensity = s.si; u.top.value.copy(s.top); u.hor.value.copy(s.hor); u.sun.value.copy(s.sun); u.n.value = s.n; u.cl.value = s.cl; u.gr.value.copy(s.fog).multiplyScalar(.55); this.scene.fog.color.copy(s.fog); this.scene.fog.density = s.fd * this.fogMul; this.hemi.intensity = s.amb * .55; this.hemi.color.copy(s.hor).lerp(s.top, .4); this.scene.environmentIntensity = s.amb; setNight(s.n); if (this.bloom) { this.bloom.strength = .12 + s.n * .42; this.bloom.threshold = 1.04 - s.n * .1; } if (env) { const o = this.env; this.env = this.pm.fromScene(this.envS, .02, .1, 100); this.scene.environment = this.env.texture; o?.dispose(); } }
+  // 鏡頭：t=注視點，d=距離，az/el 角度
+  fly(t, d, az, el, dur = 2.4, done) { const c = this.cam, g = this.ctl, off = c.position.clone().sub(g.target), sp = new THREE.Spherical().setFromVector3(off), T = new THREE.Vector3(...(t.isVector3 ? t.toArray() : t)); let th = az * Math.PI / 180; while (th - sp.theta > Math.PI) th -= 2 * Math.PI; while (th - sp.theta < -Math.PI) th += 2 * Math.PI; const o = { r: sp.radius, p: sp.phi, h: sp.theta, x: g.target.x, y: g.target.y, z: g.target.z }; this.stop(); if (this.cam.aspect < 1) d *= 1.25; const set = () => { g.target.set(o.x, o.y, o.z); c.position.setFromSpherical(new THREE.Spherical(o.r, o.p, o.h)).add(g.target); this.floor(); c.lookAt(g.target); }; const to = { r: d, p: (90 - el) * Math.PI / 180, h: th, x: T.x, y: T.y, z: T.z }; if (!dur) { Object.assign(o, to); set(); g.update(); return done?.(); } g.enabled = false; this.mv = gsap.to(o, { ...to, duration: dur, ease: 'power2.inOut', onUpdate: set, onComplete: () => { this.mv = null; g.enabled = true; done?.(); } }); }
+  stop() { if (this.mv) { this.mv.kill(); this.mv = null; } if (this.bird) { this.bird = null; this.onBird?.(false); } this.ctl.enabled = true; }
+  zoom(k) { this.stop(); const g = this.ctl, v = this.cam.position.clone().sub(g.target), l = Math.max(g.minDistance, Math.min(g.maxDistance, v.length() * k)), o = { l: v.length() }; v.normalize(); gsap.to(o, { l, duration: .45, ease: 'power2.out', onUpdate: () => this.cam.position.copy(g.target).addScaledVector(v, o.l) }); }
+  spin(a, b = 0) { const g = this.ctl, s = new THREE.Spherical().setFromVector3(this.cam.position.clone().sub(g.target)); s.theta += a; s.phi = Math.max(.12, Math.min(g.maxPolarAngle, s.phi + b)); this.cam.position.setFromSpherical(s).add(g.target); }
+  shake(k = 1) { if (matchMedia('(prefers-reduced-motion: reduce)').matches) return; const o = { k }, g = this.ctl.target, b = g.clone(); gsap.to(o, { k: 0, duration: 2.6, ease: 'power1.in', onUpdate: () => g.set(b.x + (Math.random() - .5) * o.k, b.y + (Math.random() - .5) * o.k * .7, b.z + (Math.random() - .5) * o.k), onComplete: () => g.copy(b) }); }
+  floor() { if (this.ground) { const y = this.ground(this.cam.position.x, this.cam.position.z) + 1.2; if (this.cam.position.y < y) this.cam.position.y = y; } }
+  frame(dt) { const g = this.ctl; if (this.bird) { const b = this.bird; b.t = (b.t + dt / b.T) % 1; const p = b.c.getPointAt(b.t), q = b.c.getPointAt((b.t + .075) % 1); this.cam.position.lerp(p, Math.min(1, dt * 2)); q.y -= 9; b.look.lerp(q, Math.min(1, dt * 1.6)); this.floor(); this.cam.lookAt(b.look); } else { if (g.enabled) g.update(); const R = this.lim || 95, t = g.target, l = Math.hypot(t.x, t.z); if (l > R) { t.x *= R / l; t.z *= R / l; } if (!this.mv) this.floor(); }
+    this.sky.position.copy(this.cam.position); this.comp.render(dt);
+    if (document.visibilityState === 'visible' && dt < .4) { this.ft += (dt * 1000 - this.ft) * .03; if (!this.lockQ && this.ft > 42) { if (++this.slow > 100 && this.q > 0) { this.slow = -60; this.quality(this.q - 1); this.ft = 25; this.onQ?.(this.q); } } else this.slow = Math.max(this.slow > 0 ? 0 : this.slow, this.slow - 1 * (this.slow > 0)); } }
+  flyBird(pts, T = 46) { this.stop(); const c = new THREE.CatmullRomCurve3(pts.map(p => new THREE.Vector3(...p)), true, 'centripetal'); let bt = 0, bd = 1e9; for (let i = 0; i < 40; i++) { const d = c.getPointAt(i / 40).distanceTo(this.cam.position); if (d < bd) { bd = d; bt = i / 40; } } this.ctl.enabled = false; this.bird = { c, t: bt, T, look: this.ctl.target.clone() }; this.onBird?.(true); }
+  endBird() { if (!this.bird) return; const d = new THREE.Vector3(); this.cam.getWorldDirection(d); this.ctl.target.copy(this.cam.position).addScaledVector(d, 40); this.stop(); }
+}
